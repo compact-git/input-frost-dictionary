@@ -16,11 +16,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: update
+  group: update-dictionary
 
 jobs:
   update:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
