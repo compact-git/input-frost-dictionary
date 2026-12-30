@@ -1,0 +1,66 @@
+name: 辞書の更新
+on:
+  schedule:
+    - cron: '23 18 * * 5'      # 毎週土曜 3:23(日本時間)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 材料が変わっていなくても作り直す
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: [ENGINE, build.sh, build_extra_dict.py, check.py, 'tests/**', '.github/workflows/update.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+
+jobs:
+  update:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FORCE: ${{ inputs.force && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 前回の組み立て結果を使い回す
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/bazel_repo
+            ~/bazel_disk
+          key: bazel-${{ hashFiles('ENGINE') }}-${{ github.run_id }}
+          restore-keys: bazel-${{ hashFiles('ENGINE') }}-
+      - name: 辞書を組み立てて検査する
+        id: build
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/w"
+          gh release download --pattern manifest-1.json --output "$RUNNER_TEMP/old.json" || echo '{}' > "$RUNNER_TEMP/old.json"
+          export OLD_MANIFEST=$RUNNER_TEMP/old.json ANDROID_NDK_HOME=
+          export BAZEL_ARGS="--disk_cache=$HOME/bazel_disk --repository_cache=$HOME/bazel_repo --curses=no --show_progress_rate_limit=60"
+          bash build.sh "$RUNNER_TEMP/w" 2>&1 | tee "$RUNNER_TEMP/log.txt"
+      - name: 公開する
+        run: |
+          O=$RUNNER_TEMP/w/out
+          [ ! -e "$O/unchanged" ] || exit 0
+          V=$(cat "$O/version")
+          { echo "Input Frost 用の変換辞書です。アプリが自動で受け取ります。"; echo; echo '```'; grep -E '合格|^合計' "$RUNNER_TEMP/log.txt"; echo '```'; } > "$RUNNER_TEMP/note.md"
+          gh release create "v$V" "$O/mozc.data.gz" "$O/manifest-1.json" LICENSES.txt --title "辞書 $V" --notes-file "$RUNNER_TEMP/note.md" --latest
+      - name: 結果を記録する
+        if: always()
+        # 60日間動きがないと定期実行が止まるので、確認した日も月に1度は残す
+        run: |
+          O=$RUNNER_TEMP/w/out; NOW=$(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')
+          if [ "${{ job.status }}" != success ]; then R=失敗
+          elif [ -e "$O/unchanged" ]; then
+            LAST=$(git log -1 --format=%ct); [ $(( $(date +%s) - LAST )) -gt 2160000 ] || exit 0
+            R="変更なし"
+          else R="公開 v$(cat "$O/version")"; fi
+          { echo "最後の結果: $NOW $R"; [ "$R" != 失敗 ] || { echo; tail -n 60 "$RUNNER_TEMP/log.txt"; }; } > status.txt
+          git config user.name compact; git config user.email 42964814+compact-git@users.noreply.github.com
+          git add status.txt; git commit -q -m "結果を記録: $R" && git pull -q --rebase && git push -q
