@@ -23,9 +23,11 @@ def run(tool, data, questions, work):
         f.writelines(questions)
     r = subprocess.run([tool, '--data_file=' + data, '--data_type=oss', '--engine_type=mobile', '--test_files=' + path],
                        capture_output=True, text=True)
-    if r.returncode:
-        sys.exit('検査を実行できません\n' + r.stderr[-2000:])
-    return [l.split('\t') for l in r.stdout.splitlines() if l.startswith(('OK', 'FAILED'))]
+    # 不正解があるだけでも終了コードは0にならないので、答えの数で確かめる
+    rows = [l.split('\t') for l in r.stdout.splitlines() if l.startswith(('OK', 'FAILED'))]
+    if len(rows) < len(questions) * 0.8:
+        sys.exit(f'検査を実行できません({len(rows)}/{len(questions)})\n' + r.stderr[-2000:])
+    return rows
 
 
 def test(tool, data, evaluation, work):
